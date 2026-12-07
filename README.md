@@ -78,7 +78,7 @@ Embed全体の文字数上限は6000文字です。`image_url`にはWebページ
 
 - 返却内容: JSONテキストの後に、画像ごとの説明テキスト(`画像 1: message_id=…, author=…, filename=…`)と画像を並べます。JSONの各添付には、返した画像なら`image_index`、返せなかった画像なら`image_skipped_reason`が付きます
 - 対応形式: PNG、JPEG、GIF、WebP
-- 上限: 1枚4 MiB、1回12 MiB。長辺が1568pxを超える画像は、Discordのメディアプロキシで縮小して取得します
+- 長辺が1568pxを超える画像は、Discordのメディアプロキシで縮小して取得します
 - 取得先: `https://cdn.discordapp.com`、`https://media.discordapp.net`
 
 ## 必要なもの

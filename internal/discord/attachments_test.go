@@ -116,7 +116,7 @@ func TestFetchImageReturnsDetectedMIMEWithoutAuthorization(t *testing.T) {
 	defer cdn.Close()
 	client := newCDNTestClient(t, cdn)
 
-	image, reason, err := client.FetchImage(context.Background(), imageAttachment(cdn.URL+"/a.png?ex=1"), MaxTotalImageBytes)
+	image, reason, err := client.FetchImage(context.Background(), imageAttachment(cdn.URL+"/a.png?ex=1"))
 	if err != nil || reason != "" {
 		t.Fatalf("FetchImage = reason %q, err %v", reason, err)
 	}
@@ -125,25 +125,19 @@ func TestFetchImageReturnsDetectedMIMEWithoutAuthorization(t *testing.T) {
 	}
 }
 
-// 画像でないバイト列、SVG、巨大な応答、エラー応答を取得対象から外すことを検証。
+// 画像でないバイト列、SVG、エラー応答を取得対象から外すことを検証。
 func TestFetchImageSkipsUnsafeResponses(t *testing.T) {
-	big := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, MaxImageBytes+10)...)
 	cases := []struct {
 		name   string
 		body   []byte
 		status int
 		att    func(Attachment) Attachment
-		budget int
 		want   string
 		hitCDN bool
 	}{
 		{name: "html", body: []byte("<html><script>alert(1)</script></html>"), want: SkipReasonUnsupportedType, hitCDN: true},
 		{name: "svg body", body: []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`), want: SkipReasonUnsupportedType, hitCDN: true},
 		{name: "svg declared", body: testPNG(t), att: func(a Attachment) Attachment { a.ContentType = "image/svg+xml"; return a }, want: SkipReasonUnsupportedType},
-		{name: "oversized", body: big, want: SkipReasonSizeLimit, hitCDN: true},
-		{name: "declared oversized", body: testPNG(t), att: func(a Attachment) Attachment { a.Size = MaxImageBytes + 1; return a }, want: SkipReasonSizeLimit},
-		{name: "declared size over remaining budget", body: testPNG(t), budget: 10, want: SkipReasonTotalSizeLimit},
-		{name: "undeclared size over remaining budget", body: testPNG(t), budget: 10, att: func(a Attachment) Attachment { a.Size = 0; return a }, want: SkipReasonTotalSizeLimit, hitCDN: true},
 		{name: "not found", body: []byte("no"), status: http.StatusNotFound, want: SkipReasonFetchFailed, hitCDN: true},
 		{name: "not an image attachment", body: testPNG(t), att: func(a Attachment) Attachment { a.IsImage = false; return a }, want: SkipReasonUnsupportedType},
 	}
@@ -163,11 +157,7 @@ func TestFetchImageSkipsUnsafeResponses(t *testing.T) {
 			if tc.att != nil {
 				att = tc.att(att)
 			}
-			budget := tc.budget
-			if budget == 0 {
-				budget = MaxTotalImageBytes
-			}
-			image, reason, err := client.FetchImage(context.Background(), att, budget)
+			image, reason, err := client.FetchImage(context.Background(), att)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -195,11 +185,11 @@ func TestFetchImageRefusesDisallowedHosts(t *testing.T) {
 	defer cdn.Close()
 	client := newCDNTestClient(t, cdn)
 
-	_, reason, err := client.FetchImage(context.Background(), imageAttachment(other.URL+"/a.png"), MaxTotalImageBytes)
+	_, reason, err := client.FetchImage(context.Background(), imageAttachment(other.URL+"/a.png"))
 	if err != nil || reason != SkipReasonDisallowedHost {
 		t.Errorf("direct disallowed host: reason %q, err %v", reason, err)
 	}
-	_, reason, err = client.FetchImage(context.Background(), imageAttachment(cdn.URL+"/a.png"), MaxTotalImageBytes)
+	_, reason, err = client.FetchImage(context.Background(), imageAttachment(cdn.URL+"/a.png"))
 	if err != nil || reason != SkipReasonFetchFailed {
 		t.Errorf("redirect to other host: reason %q, err %v", reason, err)
 	}
@@ -303,7 +293,7 @@ func TestFetchImageDownscalesAndFallsBack(t *testing.T) {
 		att.Width, att.Height = 4000, 3000
 		att.proxyURL = cdn.URL + "/proxy/a.png?hm=prox"
 
-		image, reason, err := client.FetchImage(context.Background(), att, MaxTotalImageBytes)
+		image, reason, err := client.FetchImage(context.Background(), att)
 		cdn.Close()
 		if err != nil || reason != "" || image.MIMEType != "image/png" {
 			t.Fatalf("proxyFails=%v: reason %q, err %v", proxyFails, reason, err)
@@ -344,7 +334,7 @@ func TestFetchImageHonorsContextCancellation(t *testing.T) {
 	}()
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := client.FetchImage(ctx, imageAttachment(cdn.URL+"/a.png"), MaxTotalImageBytes)
+		_, _, err := client.FetchImage(ctx, imageAttachment(cdn.URL+"/a.png"))
 		done <- err
 	}()
 	select {

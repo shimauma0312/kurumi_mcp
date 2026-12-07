@@ -18,16 +18,14 @@ type imageSender struct {
 	reasons  map[string]string
 	fetchErr error
 	fetched  []string
-	budgets  []int
 }
 
 func (s *imageSender) ReadRecentMessages(_ context.Context, _ int) ([]discord.RecentMessage, error) {
 	return s.history(), nil
 }
 
-func (s *imageSender) FetchImage(_ context.Context, attachment discord.Attachment, maxBytes int) (discord.Image, string, error) {
+func (s *imageSender) FetchImage(_ context.Context, attachment discord.Attachment) (discord.Image, string, error) {
 	s.fetched = append(s.fetched, attachment.Filename)
-	s.budgets = append(s.budgets, maxBytes)
 	if s.fetchErr != nil {
 		return discord.Image{}, "", s.fetchErr
 	}
@@ -109,7 +107,7 @@ func TestReadRecentMessagesWithoutImagesDoesNotFetch(t *testing.T) {
 }
 
 // 新しい投稿の画像から順に、説明テキスト→画像の並びで返し、番号と省略理由をJSONへ載せることを検証。
-// 読み取り専用モードでも使えること、max_imagesで枚数が制限されること、合計バイト数の残りが渡ることも確認する。
+// 読み取り専用モードでも使えること、max_imagesで枚数が制限されること。
 func TestReadRecentMessagesReturnsImageBlocks(t *testing.T) {
 	sender := newImageSender()
 	result := callRead(t, sender, map[string]any{"include_images": true, "max_images": 2}, WithReadOnly())
@@ -119,9 +117,6 @@ func TestReadRecentMessagesReturnsImageBlocks(t *testing.T) {
 	// 新しい投稿から順: c.png(失敗) → d.png(1枚目) → b.png(2枚目) → a.pngは上限。
 	if got := strings.Join(sender.fetched, ","); got != "c.png,d.png,b.png" {
 		t.Errorf("fetch order = %s", got)
-	}
-	if want := []int{discord.MaxTotalImageBytes, discord.MaxTotalImageBytes, discord.MaxTotalImageBytes - 4000}; len(sender.budgets) != 3 || sender.budgets[1] != want[1] || sender.budgets[2] != want[2] {
-		t.Errorf("budgets = %v, want %v", sender.budgets, want)
 	}
 	if len(result.Content) != 5 {
 		t.Fatalf("content blocks = %d, want 5", len(result.Content))

@@ -61,7 +61,7 @@ type ReadRecentMessagesInput struct {
 // 添付画像を取得できるDiscord層。DiscordServiceが実装していれば、include_images=trueで利用する。
 type ImageFetcher interface {
 	// 画像を取得する。取得しなかった場合は理由を返し、エラーは中断などの致命的な場合だけ。
-	FetchImage(ctx context.Context, attachment discord.Attachment, maxBytes int) (discord.Image, string, error)
+	FetchImage(ctx context.Context, attachment discord.Attachment) (discord.Image, string, error)
 }
 
 // 履歴取得ツールの結果。
@@ -334,7 +334,6 @@ func (s *service) collectImages(ctx context.Context, messages []discord.RecentMe
 	fetcher, _ := s.discord.(ImageFetcher)
 	var images []returnedImage
 	var stats imageStats
-	remaining := discord.MaxTotalImageBytes
 	for i := len(messages) - 1; i >= 0; i-- {
 		message := &messages[i]
 		for j := range message.Attachments {
@@ -355,7 +354,7 @@ func (s *service) collectImages(ctx context.Context, messages []discord.RecentMe
 				stats.skipped++
 				continue
 			}
-			image, reason, err := fetcher.FetchImage(ctx, *attachment, remaining)
+			image, reason, err := fetcher.FetchImage(ctx, *attachment)
 			if err != nil {
 				return nil, stats, err
 			}
@@ -364,7 +363,6 @@ func (s *service) collectImages(ctx context.Context, messages []discord.RecentMe
 				stats.skipped++
 				continue
 			}
-			remaining -= len(image.Data)
 			stats.returned++
 			stats.bytes += len(image.Data)
 			attachment.ImageIndex = len(images) + 1

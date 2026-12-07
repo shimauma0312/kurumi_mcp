@@ -12,9 +12,6 @@ import (
 )
 
 const (
-	// 画像1枚あたりと、1回の呼び出し全体で受け取る最大バイト数。
-	MaxImageBytes      = 4 << 20
-	MaxTotalImageBytes = 12 << 20
 	// 長辺がこの値を超える画像は、DiscordのメディアプロキシでこのサイズへWHを縮小して取得する。
 	maxImageEdge = 1568
 	// 画像1枚あたりの取得にかける合計時間(リダイレクトを含む)。
@@ -24,8 +21,6 @@ const (
 
 // 画像を取得しなかった理由。MCPの出力へそのまま載せる。
 const (
-	SkipReasonSizeLimit       = "size_limit"
-	SkipReasonTotalSizeLimit  = "total_size_limit"
 	SkipReasonUnsupportedType = "unsupported_type"
 	SkipReasonDisallowedHost  = "disallowed_host"
 	SkipReasonFetchFailed     = "fetch_failed"
@@ -165,47 +160,31 @@ func downscaledURL(att Attachment) string {
 	return parsed.String()
 }
 
-// 画像添付を取得する。maxBytesは今回受け取れる残りのバイト数。
+// 画像添付を取得する。
 // 取得しなかった場合は理由(SkipReason*)を返す。エラーはコンテキストの中断だけ。
 // URLやクエリは署名を含むため、エラーやログへ出さない。
-func (c *Client) FetchImage(ctx context.Context, att Attachment, maxBytes int) (Image, string, error) {
-	if maxBytes <= 0 {
-		return Image{}, SkipReasonTotalSizeLimit, nil
-	}
-	limit := MaxImageBytes
-	if maxBytes < limit {
-		limit = maxBytes
-	}
-	// 上限超過を示す理由は、残り容量で切られたか単体上限かで変える。
-	overflowReason := SkipReasonSizeLimit
-	if limit < MaxImageBytes {
-		overflowReason = SkipReasonTotalSizeLimit
-	}
-
+func (c *Client) FetchImage(ctx context.Context, att Attachment) (Image, string, error) {
 	// 申告が画像でない・SVGの場合は取得しない。最終判定はバイト列で行う。
 	contentType := strings.ToLower(strings.TrimSpace(att.ContentType))
 	if !att.IsImage || strings.HasPrefix(contentType, "image/svg") {
 		return Image{}, SkipReasonUnsupportedType, nil
 	}
 
-	// 縮小用プロキシ、元URLの順に試す。縮小できる画像は元サイズが大きくても試す。
+	// 縮小用プロキシ、元URLの順に試す。
 	var candidates []string
 	if scaled := downscaledURL(att); scaled != "" {
 		candidates = append(candidates, scaled)
 	}
-	if att.url != "" && (att.Size <= 0 || att.Size <= limit) {
+	if att.url != "" {
 		candidates = append(candidates, att.url)
 	}
 	if len(candidates) == 0 {
-		if att.url == "" {
-			return Image{}, SkipReasonFetchFailed, nil
-		}
-		return Image{}, overflowReason, nil
+		return Image{}, SkipReasonFetchFailed, nil
 	}
 
 	reason := SkipReasonFetchFailed
 	for _, candidate := range candidates {
-		image, failReason, err := c.fetchImageOnce(ctx, candidate, limit, overflowReason)
+		image, failReason, err := c.fetchImageOnce(ctx, candidate)
 		if err != nil {
 			return Image{}, "", err
 		}
@@ -219,7 +198,7 @@ func (c *Client) FetchImage(ctx context.Context, att Attachment, maxBytes int) (
 }
 
 // 1つのURLから画像を取得。失敗理由は文字列で返し、コンテキスト中断だけエラーにする。
-func (c *Client) fetchImageOnce(ctx context.Context, raw string, limit int, overflowReason string) (Image, string, error) {
+func (c *Client) fetchImageOnce(ctx context.Context, raw string) (Image, string, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil || !c.imageAllow(parsed) {
 		return Image{}, SkipReasonDisallowedHost, nil
@@ -243,19 +222,13 @@ func (c *Client) fetchImageOnce(ctx context.Context, raw string, limit int, over
 	if resp.StatusCode != http.StatusOK {
 		return Image{}, SkipReasonFetchFailed, nil
 	}
-	if resp.ContentLength > int64(limit) {
-		return Image{}, overflowReason, nil
-	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Image{}, "", ctx.Err()
 		}
 		return Image{}, SkipReasonFetchFailed, nil
-	}
-	if len(data) > limit {
-		return Image{}, overflowReason, nil
 	}
 	mime, ok := detectImageMIME(data)
 	if !ok {
