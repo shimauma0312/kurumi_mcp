@@ -83,7 +83,7 @@ Embed全体の文字数上限は6000文字です。`image_url`にはWebページ
 
 ## 必要なもの
 
-- Go 1.25.13以降
+- Go 1.26.11以降
 - Discord Bot Token
 - 操作対象のDiscord Channel ID
 - Botに付与する`View Channel`、`Read Message History`、`Send Messages`、`Embed Links`権限
