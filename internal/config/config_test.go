@@ -6,8 +6,7 @@ import (
 )
 
 // 明示した環境変数がConfigへ読み込まれることを検証。
-// stdioではHTTP用の待受アドレスとBearer Tokenを省略でき、
-// Secure MCP Tunnelから余分なネットワーク設定なしで起動できることも確認する。
+// stdioではHTTP用の待受アドレスとBearer Tokenを省略できることも確認する。
 func TestLoadReadsExplicitConfiguration(t *testing.T) {
 	// 実際のDiscordやMCPサーバーへ接続しないテスト用設定。
 	t.Setenv("DISCORD_BOT_TOKEN", "test-token")
