@@ -100,6 +100,31 @@ MCP_BEARER_TOKEN=
 
 `DISCORD_API_BASE_URL`、`DISCORD_EMBED_COLOR`、`MCP_TRANSPORT`にはコード内の既定値がないため、明示的な設定が必要です。
 
+### 投稿の安全設定
+
+確認なしで動くクライアント(定期実行のエージェントなど)から書き込みツールが呼ばれても被害が広がらないよう、サーバー側で投稿を制限します。いずれも任意です。
+
+```dotenv
+MCP_READ_ONLY=false
+MCP_SEND_LIMIT_PER_MINUTE=6
+MCP_SEND_LIMIT_PER_DAY=100
+LINK_URL_ALLOWED_HOSTS=
+```
+
+| 変数 | 既定 | 内容 |
+| --- | --- | --- |
+| `MCP_READ_ONLY` | `false` | `true`で`send_discord_embed`を公開しません。緊急停止や読み取り専用の接続に使います。 |
+| `MCP_SEND_LIMIT_PER_MINUTE` | `6` | 1分あたりの投稿上限(1〜60)。 |
+| `MCP_SEND_LIMIT_PER_DAY` | `100` | 24時間あたりの投稿上限(1〜1000)。 |
+| `LINK_URL_ALLOWED_HOSTS` | 空 | カンマ区切りのドメイン。設定すると、`link_url`と呼び出し側が指定した`image_url`のホストをこの一覧(とそのサブドメイン)に限定します。空なら任意の公開ホストを許可します。 |
+
+- 上限を超えた投稿や、10分以内の同一内容の再投稿は、Discordへ送信せずツールエラーを返します。送信に失敗した投稿は枠を消費しません。
+- カウントはプロセス内メモリで、再起動すると初期化されます。stdioとHTTPを別プロセスで動かす場合は、プロセスごとに数えます。
+- `link_url`と`image_url`は、設定にかかわらず1024文字以下です。
+- `image_url`はDiscordが取得しに行くため、`LINK_URL_ALLOWED_HOSTS`はリンクと明示された画像の両方に適用します。OGPから補完した画像には適用しません。
+- 無人で動くクライアントへ書き込みを許可する場合は、出典として使うニュースサイトなどを`LINK_URL_ALLOWED_HOSTS`へ設定してください。未設定のままだと、読み取った本文に紛れた指示でURLのクエリに情報を載せて外部へ送り出される経路が残ります。
+- 起動時に設定をログへ出力します(値は件数のみ)。許可リスト未設定で書き込みが有効な場合は警告します。
+
 ### 投稿ペルソナ
 
 `MCP_PERSONA_FILE`には、MCPクライアントへInstructionsとして渡す投稿方針のファイルを指定します。たとえば`persona.md`を作成し、口調や文章方針をMarkdownで記述します。

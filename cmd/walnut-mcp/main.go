@@ -51,13 +51,17 @@ func run() (runErr error) {
 	}
 
 	// 固定チャンネル専用のDiscordクライアントを生成。
+	clientOptions := []discord.ClientOption{discord.WithLinkPreview(previewClient)}
+	if len(cfg.LinkURLAllowedHosts) > 0 {
+		clientOptions = append(clientOptions, discord.WithAllowedURLHosts(cfg.LinkURLAllowedHosts))
+	}
 	discordClient, err := discord.NewClient(
 		&http.Client{Timeout: cfg.HTTPTimeout},
 		cfg.DiscordAPIBaseURL,
 		cfg.DiscordBotToken,
 		cfg.DiscordChannelID,
 		cfg.DiscordEmbedThumbnailURL,
-		discord.WithLinkPreview(previewClient),
+		clientOptions...,
 	)
 	if err != nil {
 		return fmt.Errorf("create Discord client: %w", err)
@@ -78,12 +82,29 @@ func run() (runErr error) {
 		}
 	}()
 
+	// 投稿の安全設定を起動ログへ記録。許可リスト未設定は警告する。
+	serverOptions := []mcpservice.ServerOption{
+		mcpservice.WithSendLimits(cfg.MCPSendLimitPerMinute, cfg.MCPSendLimitPerDay),
+	}
+	if cfg.MCPReadOnly {
+		serverOptions = append(serverOptions, mcpservice.WithReadOnly())
+	}
+	slog.Info("send guard configured",
+		"read_only", cfg.MCPReadOnly,
+		"per_minute", cfg.MCPSendLimitPerMinute,
+		"per_day", cfg.MCPSendLimitPerDay,
+		"allowed_url_hosts", len(cfg.LinkURLAllowedHosts))
+	if !cfg.MCPReadOnly && len(cfg.LinkURLAllowedHosts) == 0 {
+		slog.Warn("LINK_URL_ALLOWED_HOSTS is not set; link_url and image_url accept any public host")
+	}
+
 	// Discord操作をMCPツールとして公開。
 	mcpServer := mcpservice.NewServer(
 		discordClient,
 		cfg.DiscordEmbedColor,
 		personaInstructions,
 		cfg.MCPMessageSuffix,
+		serverOptions...,
 	)
 
 	// OSの停止要求をMCPランタイムへ伝達。
