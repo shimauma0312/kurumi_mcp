@@ -382,7 +382,7 @@ func TestReadRecentMessages(t *testing.T) {
 		_, _ = w.Write([]byte(`[
 			{
 				"id":"2",
-				"author":{"id":"user-1","username":"shima","global_name":"シマ","bot":false},
+				"author":{"id":"user-1","username":"user1","global_name":"シマ","bot":false},
 				"content":"しゃべるな。でも面白く返せ。",
 				"timestamp":"2026-08-16T12:01:00.000000+00:00",
 				"embeds":[]
