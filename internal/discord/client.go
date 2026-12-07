@@ -44,6 +44,9 @@ type Client struct {
 	linkPreview  linkpreview.Fetcher
 	// 空なら制限しない。設定時はlink_urlと明示されたimage_urlのホストを限定する。
 	allowedURLHosts []string
+	// 添付画像の取得専用。Discord API用のhttpClientとは分け、Bot Tokenを送らない。
+	imageClient *http.Client
+	imageAllow  func(*url.URL) bool
 }
 
 // Discordクライアントの任意機能。
@@ -97,12 +100,13 @@ type Message struct {
 
 // チャンネル履歴のメッセージ。
 type RecentMessage struct {
-	ID         string          `json:"message_id" jsonschema:"DiscordメッセージID"`
-	AuthorName string          `json:"author_name" jsonschema:"投稿者の表示名"`
-	AuthorBot  bool            `json:"author_bot" jsonschema:"Discord上でBotによる投稿か。trueでも会話の文脈から除外しない。"`
-	Content    string          `json:"content" jsonschema:"通常メッセージの本文"`
-	Timestamp  string          `json:"timestamp" jsonschema:"Discordが記録した投稿日時"`
-	Embeds     []ReceivedEmbed `json:"embeds" jsonschema:"メッセージに含まれるEmbed"`
+	ID          string          `json:"message_id" jsonschema:"DiscordメッセージID"`
+	AuthorName  string          `json:"author_name" jsonschema:"投稿者の表示名"`
+	AuthorBot   bool            `json:"author_bot" jsonschema:"Discord上でBotによる投稿か。trueでも会話の文脈から除外しない。"`
+	Content     string          `json:"content" jsonschema:"通常メッセージの本文"`
+	Timestamp   string          `json:"timestamp" jsonschema:"Discordが記録した投稿日時"`
+	Embeds      []ReceivedEmbed `json:"embeds" jsonschema:"メッセージに含まれるEmbed"`
+	Attachments []Attachment    `json:"attachments" jsonschema:"メッセージの添付ファイルのメタデータ。署名付きURLは含まない。"`
 }
 
 // 履歴から取得するEmbed項目。
@@ -135,11 +139,12 @@ type discordImage struct {
 // Discord APIの履歴レスポンス受信用。
 // MCPへ不要なDiscord固有項目は定義しない。
 type channelMessage struct {
-	ID        string                `json:"id"`
-	Author    channelMessageAuthor  `json:"author"`
-	Content   string                `json:"content"`
-	Timestamp string                `json:"timestamp"`
-	Embeds    []channelMessageEmbed `json:"embeds"`
+	ID          string                `json:"id"`
+	Author      channelMessageAuthor  `json:"author"`
+	Content     string                `json:"content"`
+	Timestamp   string                `json:"timestamp"`
+	Embeds      []channelMessageEmbed `json:"embeds"`
+	Attachments []channelAttachment   `json:"attachments"`
 }
 
 type channelMessageAuthor struct {
@@ -190,6 +195,8 @@ func NewClient(httpClient *http.Client, baseURL, botToken, channelID, thumbnailU
 		botToken:     botToken,
 		channelID:    channelID,
 		thumbnailURL: thumbnailURL,
+		imageClient:  newImageHTTPClient(isAllowedImageURL, nil),
+		imageAllow:   isAllowedImageURL,
 	}
 	for _, option := range options {
 		if option == nil {
@@ -353,13 +360,20 @@ func (c *Client) ReadRecentMessages(ctx context.Context, limit int) ([]RecentMes
 			})
 		}
 
+		// 署名付きURLを除いた添付のメタデータだけを保持。
+		attachments := make([]Attachment, 0, len(message.Attachments))
+		for _, attachment := range message.Attachments {
+			attachments = append(attachments, newAttachment(attachment))
+		}
+
 		result = append(result, RecentMessage{
-			ID:         message.ID,
-			AuthorName: authorName,
-			AuthorBot:  message.Author.Bot,
-			Content:    message.Content,
-			Timestamp:  message.Timestamp,
-			Embeds:     embeds,
+			ID:          message.ID,
+			AuthorName:  authorName,
+			AuthorBot:   message.Author.Bot,
+			Content:     message.Content,
+			Timestamp:   message.Timestamp,
+			Embeds:      embeds,
+			Attachments: attachments,
 		})
 	}
 	return result, nil
