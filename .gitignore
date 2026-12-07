@@ -6,3 +6,5 @@ bin/
 dist/
 *.exe
 *.log
+http.env
+*.pem

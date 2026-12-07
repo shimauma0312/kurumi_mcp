@@ -50,6 +50,81 @@ func TestLoadReadsExplicitConfiguration(t *testing.T) {
 	}
 }
 
+// 投稿の安全設定を、必須設定を満たした上で読み込むための共通設定。
+func setRequiredEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("DISCORD_BOT_TOKEN", "test-token")
+	t.Setenv("DISCORD_CHANNEL_ID", "123456789012345678")
+	t.Setenv("DISCORD_API_BASE_URL", "https://discord.com/api/v10")
+	t.Setenv("DISCORD_EMBED_COLOR", "#123456")
+	t.Setenv("MCP_TRANSPORT", "stdio")
+	t.Setenv("MCP_PERSONA_FILE", "persona.md")
+	for _, name := range []string{"MCP_READ_ONLY", "MCP_SEND_LIMIT_PER_MINUTE", "MCP_SEND_LIMIT_PER_DAY", "LINK_URL_ALLOWED_HOSTS"} {
+		t.Setenv(name, "")
+	}
+}
+
+// 安全設定を省略すると、安全側の既定値(書き込み有効、1分6件、1日100件、許可リストなし)になることを検証。
+func TestLoadSendGuardDefaults(t *testing.T) {
+	setRequiredEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MCPReadOnly || cfg.MCPSendLimitPerMinute != 6 || cfg.MCPSendLimitPerDay != 100 || len(cfg.LinkURLAllowedHosts) != 0 {
+		t.Fatalf("defaults = %+v", cfg)
+	}
+}
+
+// 安全設定を明示すると、その値が読み込まれ、許可ホストは小文字へ正規化されることを検証。
+func TestLoadSendGuardExplicitValues(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("MCP_READ_ONLY", "true")
+	t.Setenv("MCP_SEND_LIMIT_PER_MINUTE", "3")
+	t.Setenv("MCP_SEND_LIMIT_PER_DAY", "40")
+	t.Setenv("LINK_URL_ALLOWED_HOSTS", " News.Yahoo.co.jp, *.nhk.or.jp ")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.MCPReadOnly || cfg.MCPSendLimitPerMinute != 3 || cfg.MCPSendLimitPerDay != 40 {
+		t.Fatalf("cfg = %+v", cfg)
+	}
+	if got := strings.Join(cfg.LinkURLAllowedHosts, ","); got != "news.yahoo.co.jp,nhk.or.jp" {
+		t.Fatalf("allowed hosts = %q", got)
+	}
+}
+
+// 不正な安全設定は、起動時にまとめて拒否されることを検証。
+// 上限は範囲外の値や文字列、許可ホストはスキームやパスを含む値が対象。
+func TestLoadRejectsInvalidSendGuardSettings(t *testing.T) {
+	tests := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{name: "read only typo", key: "MCP_READ_ONLY", value: "yes"},
+		{name: "minute zero", key: "MCP_SEND_LIMIT_PER_MINUTE", value: "0"},
+		{name: "minute too large", key: "MCP_SEND_LIMIT_PER_MINUTE", value: "61"},
+		{name: "day not a number", key: "MCP_SEND_LIMIT_PER_DAY", value: "many"},
+		{name: "day too large", key: "MCP_SEND_LIMIT_PER_DAY", value: "1001"},
+		{name: "host with scheme", key: "LINK_URL_ALLOWED_HOSTS", value: "https://news.example.com"},
+		{name: "host with path", key: "LINK_URL_ALLOWED_HOSTS", value: "news.example.com/a"},
+		{name: "single label host", key: "LINK_URL_ALLOWED_HOSTS", value: "localhost"},
+		{name: "empty entry", key: "LINK_URL_ALLOWED_HOSTS", value: "news.example.com,,x.example.org"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setRequiredEnv(t)
+			t.Setenv(tt.key, tt.value)
+			_, err := Load()
+			if err == nil || !strings.Contains(err.Error(), tt.key) {
+				t.Fatalf("Load() error = %v, want rejection mentioning %s", err, tt.key)
+			}
+		})
+	}
+}
+
 // 必須設定が空の場合、Loadが設定不足をまとめて報告することを検証。
 // 最初のエラーだけで終了せず、各キーのエラーを一度に返すことで、
 // 利用者が不足項目をまとめて修正できる状態を期待する。
