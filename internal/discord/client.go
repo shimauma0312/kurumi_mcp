@@ -26,6 +26,8 @@ const (
 	maxResponseBodyLength = 1 << 20
 	maxRateLimitDelay     = 30 * time.Second
 	maxRateLimitRetries   = 1
+	// link_urlとimage_urlの最大長。クエリ文字列などへ情報を詰めた持ち出しを難しくする。
+	maxURLLength = 1024
 )
 
 // 1回の履歴取得上限。
@@ -40,10 +42,34 @@ type Client struct {
 	channelID    string
 	thumbnailURL string
 	linkPreview  linkpreview.Fetcher
+	// 空なら制限しない。設定時はlink_urlと明示されたimage_urlのホストを限定する。
+	allowedURLHosts []string
+	// 添付画像の取得専用。Discord API用のhttpClientとは分け、Bot Tokenを送らない。
+	imageClient *http.Client
+	imageAllow  func(*url.URL) bool
 }
 
 // Discordクライアントの任意機能。
 type ClientOption func(*Client) error
+
+// link_urlと、呼び出し側が明示したimage_urlのホストを許可リストへ限定。
+// 画像URLはDiscordが取得しに行くため、リンクと同じ制限をかけないと情報の持ち出し口が残る。
+// 各項目は「example.com」形式で、そのドメイン自身とサブドメインに一致する。
+func WithAllowedURLHosts(hosts []string) ClientOption {
+	return func(client *Client) error {
+		normalized := make([]string, 0, len(hosts))
+		for _, host := range hosts {
+			host = strings.TrimPrefix(strings.TrimSpace(strings.ToLower(host)), "*.")
+			host = strings.Trim(host, ".")
+			if host == "" || strings.ContainsAny(host, "/:@ ") || !strings.Contains(host, ".") {
+				return fmt.Errorf("allowed URL host %q must be a domain name such as example.com", host)
+			}
+			normalized = append(normalized, host)
+		}
+		client.allowedURLHosts = normalized
+		return nil
+	}
+}
 
 // link_urlから表示画像を補完する取得処理を設定。
 func WithLinkPreview(fetcher linkpreview.Fetcher) ClientOption {
@@ -74,12 +100,13 @@ type Message struct {
 
 // チャンネル履歴のメッセージ。
 type RecentMessage struct {
-	ID         string          `json:"message_id" jsonschema:"DiscordメッセージID"`
-	AuthorName string          `json:"author_name" jsonschema:"投稿者の表示名"`
-	AuthorBot  bool            `json:"author_bot" jsonschema:"Discord上でBotによる投稿か。trueでも会話の文脈から除外しない。"`
-	Content    string          `json:"content" jsonschema:"通常メッセージの本文"`
-	Timestamp  string          `json:"timestamp" jsonschema:"Discordが記録した投稿日時"`
-	Embeds     []ReceivedEmbed `json:"embeds" jsonschema:"メッセージに含まれるEmbed"`
+	ID          string          `json:"message_id" jsonschema:"DiscordメッセージID"`
+	AuthorName  string          `json:"author_name" jsonschema:"投稿者の表示名"`
+	AuthorBot   bool            `json:"author_bot" jsonschema:"Discord上でBotによる投稿か。trueでも会話の文脈から除外しない。"`
+	Content     string          `json:"content" jsonschema:"通常メッセージの本文"`
+	Timestamp   string          `json:"timestamp" jsonschema:"Discordが記録した投稿日時"`
+	Embeds      []ReceivedEmbed `json:"embeds" jsonschema:"メッセージに含まれるEmbed"`
+	Attachments []Attachment    `json:"attachments" jsonschema:"メッセージの添付ファイルのメタデータ。署名付きURLは含まない。"`
 }
 
 // 履歴から取得するEmbed項目。
@@ -112,11 +139,12 @@ type discordImage struct {
 // Discord APIの履歴レスポンス受信用。
 // MCPへ不要なDiscord固有項目は定義しない。
 type channelMessage struct {
-	ID        string                `json:"id"`
-	Author    channelMessageAuthor  `json:"author"`
-	Content   string                `json:"content"`
-	Timestamp string                `json:"timestamp"`
-	Embeds    []channelMessageEmbed `json:"embeds"`
+	ID          string                `json:"id"`
+	Author      channelMessageAuthor  `json:"author"`
+	Content     string                `json:"content"`
+	Timestamp   string                `json:"timestamp"`
+	Embeds      []channelMessageEmbed `json:"embeds"`
+	Attachments []channelAttachment   `json:"attachments"`
 }
 
 type channelMessageAuthor struct {
@@ -167,6 +195,8 @@ func NewClient(httpClient *http.Client, baseURL, botToken, channelID, thumbnailU
 		botToken:     botToken,
 		channelID:    channelID,
 		thumbnailURL: thumbnailURL,
+		imageClient:  newImageHTTPClient(isAllowedImageURL, nil),
+		imageAllow:   isAllowedImageURL,
 	}
 	for _, option := range options {
 		if option == nil {
@@ -204,6 +234,10 @@ func (c *Client) SendEmbed(ctx context.Context, embed Embed) (Message, error) {
 		if err := validateLinkURL(linkURL); err != nil {
 			return Message{}, fmt.Errorf("link URL: %w", err)
 		}
+		// サーバー側のOGP取得より前に、許可リスト外のホストを拒否。
+		if err := c.checkAllowedHost(linkURL); err != nil {
+			return Message{}, fmt.Errorf("link URL: %w", err)
+		}
 		if strings.TrimSpace(embed.Title) == "" {
 			return Message{}, errors.New("link URL requires a title")
 		}
@@ -226,6 +260,12 @@ func (c *Client) SendEmbed(ctx context.Context, embed Embed) (Message, error) {
 		}
 	}
 	if imageURL != "" {
+		// 呼び出し側が明示した画像だけ許可リストを適用。OGP由来の画像は許可済みページから得たもの。
+		if !previewImage {
+			if err := c.checkAllowedHost(imageURL); err != nil {
+				return Message{}, fmt.Errorf("image URL: %w", err)
+			}
+		}
 		if err := validateImageURL(imageURL); err != nil {
 			if !previewImage {
 				return Message{}, fmt.Errorf("image URL: %w", err)
@@ -320,13 +360,20 @@ func (c *Client) ReadRecentMessages(ctx context.Context, limit int) ([]RecentMes
 			})
 		}
 
+		// 署名付きURLを除いた添付のメタデータだけを保持。
+		attachments := make([]Attachment, 0, len(message.Attachments))
+		for _, attachment := range message.Attachments {
+			attachments = append(attachments, newAttachment(attachment))
+		}
+
 		result = append(result, RecentMessage{
-			ID:         message.ID,
-			AuthorName: authorName,
-			AuthorBot:  message.Author.Bot,
-			Content:    message.Content,
-			Timestamp:  message.Timestamp,
-			Embeds:     embeds,
+			ID:          message.ID,
+			AuthorName:  authorName,
+			AuthorBot:   message.Author.Bot,
+			Content:     message.Content,
+			Timestamp:   message.Timestamp,
+			Embeds:      embeds,
+			Attachments: attachments,
 		})
 	}
 	return result, nil
@@ -342,8 +389,29 @@ func validateLinkURL(raw string) error {
 	return validateHTTPURL(raw)
 }
 
+// URLのホストが許可リストに含まれるか確認。許可リスト未設定なら常に通す。
+func (c *Client) checkAllowedHost(raw string) error {
+	if len(c.allowedURLHosts) == 0 {
+		return nil
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return errors.New("host is not allowed")
+	}
+	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
+	for _, allowed := range c.allowedURLHosts {
+		if host == allowed || strings.HasSuffix(host, "."+allowed) {
+			return nil
+		}
+	}
+	return errors.New("host is not in the allowed URL host list")
+}
+
 // 外部コンテンツの絶対HTTP(S) URLを検証。
 func validateHTTPURL(raw string) error {
+	if len(raw) > maxURLLength {
+		return fmt.Errorf("URL must be at most %d characters", maxURLLength)
+	}
 	parsed, err := url.ParseRequestURI(raw)
 	if err != nil || parsed.Host == "" || parsed.User != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 		return errors.New("must use an absolute http or https URL without user information")
